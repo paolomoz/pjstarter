@@ -1,0 +1,6 @@
+# {{PROJECT_NAME}} environment variables
+# Copy to .dev.vars and fill in values
+# Production secrets: wrangler secret put <KEY>
+
+# API_KEY=
+# SECRET=change-me

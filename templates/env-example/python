@@ -1,0 +1,6 @@
+# {{PROJECT_NAME}} environment variables
+# Copy to .env and fill in values
+
+# DATABASE_URL=
+# SECRET_KEY=change-me
+# DEBUG=true

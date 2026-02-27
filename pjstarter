@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TEMPLATES_DIR="$SCRIPT_DIR/templates"
+
+# Defaults
+PROJECT_NAME=""
+PROJECT_TYPE=""
+DESCRIPTION=""
+VISIBILITY="public"
+TARGET_DIR=""
+
+# Colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+NC='\033[0m'
+
+usage() {
+  cat <<EOF
+Usage: pjstarter [options]
+
+Options:
+  --name <name>       Project name
+  --type <type>       Project type: nextjs, python, fullstack, worker
+  --desc <desc>       Project description
+  --private           Make GitHub repo private (default: public)
+  --dir <path>        Target parent directory (default: current directory)
+  -h, --help          Show this help
+
+Without flags, runs interactively.
+EOF
+  exit 0
+}
+
+# Parse arguments
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --name) PROJECT_NAME="$2"; shift 2 ;;
+    --type) PROJECT_TYPE="$2"; shift 2 ;;
+    --desc) DESCRIPTION="$2"; shift 2 ;;
+    --private) VISIBILITY="private"; shift ;;
+    --dir) TARGET_DIR="$2"; shift 2 ;;
+    -h|--help) usage ;;
+    *) echo "Unknown option: $1"; usage ;;
+  esac
+done
+
+# Interactive prompts for missing values
+if [[ -z "$PROJECT_NAME" ]]; then
+  printf "${BOLD}Project name:${NC} "
+  read -r PROJECT_NAME
+fi
+
+if [[ -z "$PROJECT_TYPE" ]]; then
+  printf "${BOLD}Type [nextjs/python/fullstack/worker]:${NC} "
+  read -r PROJECT_TYPE
+fi
+
+if [[ -z "$DESCRIPTION" ]]; then
+  printf "${BOLD}Description:${NC} "
+  read -r DESCRIPTION
+fi
+
+if [[ "$VISIBILITY" == "public" && $# -eq 0 ]] && [[ -z "${_PJSTARTER_NONINTERACTIVE:-}" ]]; then
+  printf "${BOLD}Visibility [public/private] (public):${NC} "
+  read -r vis
+  if [[ -n "$vis" ]]; then
+    VISIBILITY="$vis"
+  fi
+fi
+
+# Validate
+if [[ -z "$PROJECT_NAME" ]]; then
+  echo -e "${RED}Error: Project name is required${NC}" >&2
+  exit 1
+fi
+
+if [[ ! "$PROJECT_TYPE" =~ ^(nextjs|python|fullstack|worker)$ ]]; then
+  echo -e "${RED}Error: Type must be one of: nextjs, python, fullstack, worker${NC}" >&2
+  exit 1
+fi
+
+if [[ ! "$VISIBILITY" =~ ^(public|private)$ ]]; then
+  echo -e "${RED}Error: Visibility must be public or private${NC}" >&2
+  exit 1
+fi
+
+# Resolve target directory
+PARENT_DIR="${TARGET_DIR:-$(pwd)}"
+PROJECT_DIR="$PARENT_DIR/$PROJECT_NAME"
+
+if [[ -d "$PROJECT_DIR" ]]; then
+  echo -e "${RED}Error: Directory $PROJECT_DIR already exists${NC}" >&2
+  exit 1
+fi
+
+# Helper: replace template placeholders
+render_template() {
+  local file="$1"
+  sed -e "s/{{PROJECT_NAME}}/$PROJECT_NAME/g" \
+      -e "s/{{DESCRIPTION}}/$DESCRIPTION/g" \
+      "$file"
+}
+
+step() {
+  echo -e "  ${CYAN}-${NC} $1"
+}
+
+echo ""
+echo -e "${BOLD}Creating ${PROJECT_NAME}...${NC}"
+
+# --- Scaffolding ---
+step "Scaffolding project"
+
+case "$PROJECT_TYPE" in
+  nextjs)
+    npx --yes create-next-app@latest "$PROJECT_DIR" \
+      --typescript --tailwind --app --src-dir --eslint \
+      --no-git --no-import-alias --turbopack \
+      --skip-install 2>/dev/null
+    ;;
+  python)
+    mkdir -p "$PROJECT_DIR/src" "$PROJECT_DIR/tests"
+    for f in "$TEMPLATES_DIR/scaffolding/python/"*; do
+      fname=$(basename "$f")
+      case "$fname" in
+        main.py|config.py|__init__.py)
+          render_template "$f" > "$PROJECT_DIR/src/$fname"
+          ;;
+        *)
+          render_template "$f" > "$PROJECT_DIR/$fname"
+          ;;
+      esac
+    done
+    touch "$PROJECT_DIR/tests/__init__.py"
+    ;;
+  fullstack)
+    mkdir -p "$PROJECT_DIR/backend/src" "$PROJECT_DIR/backend/tests"
+    # Backend
+    for f in "$TEMPLATES_DIR/scaffolding/python/"*; do
+      fname=$(basename "$f")
+      case "$fname" in
+        main.py|config.py|__init__.py)
+          render_template "$f" > "$PROJECT_DIR/backend/src/$fname"
+          ;;
+        pyproject.toml)
+          render_template "$f" > "$PROJECT_DIR/backend/$fname"
+          ;;
+      esac
+    done
+    touch "$PROJECT_DIR/backend/tests/__init__.py"
+    # Frontend
+    npx --yes create-next-app@latest "$PROJECT_DIR/frontend" \
+      --typescript --tailwind --app --src-dir --eslint \
+      --no-git --no-import-alias --turbopack \
+      --skip-install 2>/dev/null
+    ;;
+  worker)
+    mkdir -p "$PROJECT_DIR/src"
+    for f in "$TEMPLATES_DIR/scaffolding/worker/"*; do
+      fname=$(basename "$f")
+      case "$fname" in
+        index.ts)
+          render_template "$f" > "$PROJECT_DIR/src/$fname"
+          ;;
+        *)
+          render_template "$f" > "$PROJECT_DIR/$fname"
+          ;;
+      esac
+    done
+    ;;
+esac
+
+# --- CLAUDE.md ---
+step "Generating CLAUDE.md"
+render_template "$TEMPLATES_DIR/claude-md/$PROJECT_TYPE.md" > "$PROJECT_DIR/CLAUDE.md"
+
+# --- Skills ---
+step "Setting up skills"
+mkdir -p "$PROJECT_DIR/.claude/skills/deploy" "$PROJECT_DIR/.claude/skills/setup-dev"
+render_template "$TEMPLATES_DIR/skills/deploy/$PROJECT_TYPE.md" > "$PROJECT_DIR/.claude/skills/deploy/SKILL.md"
+render_template "$TEMPLATES_DIR/skills/setup-dev/$PROJECT_TYPE.md" > "$PROJECT_DIR/.claude/skills/setup-dev/SKILL.md"
+
+# --- .claude/settings.json ---
+cat > "$PROJECT_DIR/.claude/settings.json" <<'SETTINGS'
+{
+  "permissions": {
+    "allow": [],
+    "deny": []
+  },
+  "mcpServers": {
+    "playwright": {
+      "command": "npx",
+      "args": ["-y", "@anthropic-ai/mcp-server-playwright"]
+    }
+  }
+}
+SETTINGS
+
+# --- .gitignore ---
+step "Writing .gitignore"
+cp "$TEMPLATES_DIR/gitignore/$PROJECT_TYPE" "$PROJECT_DIR/.gitignore"
+
+# --- .env.example ---
+step "Writing .env.example"
+render_template "$TEMPLATES_DIR/env-example/$PROJECT_TYPE" > "$PROJECT_DIR/.env.example"
+
+# --- Git ---
+step "Initializing git"
+(
+  cd "$PROJECT_DIR"
+  git init -q
+  git add -A
+  git commit -q -m "Initial commit — scaffolded with pjstarter
+
+Project: $PROJECT_NAME
+Type: $PROJECT_TYPE"
+)
+
+# --- GitHub ---
+step "Creating GitHub repo paolomoz/$PROJECT_NAME"
+(
+  cd "$PROJECT_DIR"
+  gh repo create "paolomoz/$PROJECT_NAME" \
+    --"$VISIBILITY" \
+    --source=. \
+    --remote=origin \
+    --description "$DESCRIPTION" \
+    --push
+) 2>/dev/null
+
+echo ""
+echo -e "${GREEN}Done!${NC} https://github.com/paolomoz/$PROJECT_NAME"
